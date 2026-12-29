@@ -10,11 +10,13 @@ import sys
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from site_audit import audit  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from site_audit import Document, audit  # noqa: E402
 
 
 BASE = "https://example.invalid/app/"
+CANONICAL_BASE = "https://williamjiamin.github.io/simple-meme/"
 PAGES = ("index.html", "privacy-policy.html", "terms-of-use.html", "support.html")
 LABELS = ("Home", "Privacy policy", "Terms of use", "Support")
 CONTENTS = {
@@ -55,6 +57,45 @@ def change(site: Path, page: str, needle: str, replacement: str) -> None:
 
 def codes(site: Path) -> set[str]:
     return {entry["code"] for entry in audit(site)["issues"]}
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_site_open_graph_and_navigation(page: str) -> None:
+    html = (ROOT / page).read_text(encoding="utf-8")
+    head = Document(page, html.partition("</head>")[0])
+    canonical = CANONICAL_BASE + ("" if page == "index.html" else page)
+    assert [link.attrs["href"] for link in head.links if link.attrs.get("rel") == "canonical"] == [canonical]
+    (description,) = (tag.attrs["content"] for tag in head.meta if tag.attrs.get("name") == "description")
+    expected = {
+        "og:title": head.title,
+        "og:description": description,
+        "og:type": "website",
+        "og:url": canonical,
+    }
+    for prop, value in expected.items():
+        contents = [tag.attrs.get("content") for tag in head.meta if tag.attrs.get("property") == prop]
+        assert contents == [value], prop
+
+    doc = Document(page, html)
+    assert set(PAGES) <= {link.attrs.get("href") for link in doc.anchors}
+
+
+def test_site_links_and_remix_fallback() -> None:
+    report = audit(ROOT, allowed_schemes=["simplememe"], canonical_base=CANONICAL_BASE)
+    assert report["pages"] == sorted(PAGES)
+    assert not report["issues"], report["issues"]
+
+    home = Document("index.html", (ROOT / "index.html").read_text(encoding="utf-8"))
+    links = {link.attrs["href"]: link for link in home.anchors}
+    assert links["simplememe://remix"].name == "Open in Simple Meme"
+    fallback = links["support.html#remix-help"]
+    assert fallback.name == "Get help opening a remix"
+    assert "hidden" not in fallback.attrs and fallback.attrs.get("aria-hidden") != "true"
+    support = Document("support.html", (ROOT / "support.html").read_text(encoding="utf-8"))
+    assert (
+        "A remix link will not open If Simple Meme is installed, open the original link on that device "
+        "and choose “Open in Simple Meme”. If you don’t have the app, ask the sender for an exported image."
+    ) in support.text
 
 
 def test_clean_fixture_passes_and_is_deterministic(site: Path) -> None:
